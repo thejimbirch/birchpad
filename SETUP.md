@@ -14,6 +14,7 @@ iTerm2 is not required.
   Its page cannot show the waiting menu's own options, which are read from herdr panes only; it offers Allow, Always, and Deny for a held request, or number keys 1 to 3 and Esc.
 
 Agents in herdr get the most from the keypad; a plain Ghostty tab is fine for the occasional one.
+The standalone Herdr app works too, with no terminal app needed; `docs/herdr.md` lists the few keys that behave differently there.
 
 ## Which plugins
 

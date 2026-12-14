@@ -11,7 +11,8 @@ public sealed class HerdrException(string code, string message) : Exception(mess
 }
 
 /// <summary>
-/// Talks to a running herdr server over its socket API: one connection per request, one JSON line each way.
+/// Talks to a running herdr: the terminal multiplexer over its socket API, one connection per request and one JSON line each way,
+/// or else the standalone Herdr app (<see cref="HerdrApp"/>), so every caller works with either.
 /// The socket is the configured path, then <c>HERDR_SOCKET_PATH</c>, then the default session's,
 /// then the most recently started named session's, so no session name is fixed in code.
 /// </summary>
@@ -22,13 +23,17 @@ public sealed class HerdrClient
 
     private readonly string? configuredSocket;
     private readonly string configDirectory;
+    private readonly HerdrApp? app;
     private readonly object gate = new();
     private int nextId;
     private string? resolved;
     private DateTimeOffset resolvedAt;
 
-    public HerdrClient(string? socketPath = null, string? configDirectory = null)
+    /// <param name="app">The Herdr app to fall back to; by default the one found from the environment, unless a socket or config directory is named.</param>
+    public HerdrClient(string? socketPath = null, string? configDirectory = null, HerdrApp? app = null)
     {
+        // A named socket or config directory means one multiplexer server, so the app is used only when asked for.
+        this.app = app ?? (string.IsNullOrWhiteSpace(socketPath) && configDirectory is null ? HerdrApp.FromEnvironment() : null);
         // HERDR_SOCKET_PATH applies only to the default config, so a caller that names a config directory gets that one.
         this.configuredSocket = !string.IsNullOrWhiteSpace(socketPath) ? socketPath
             : configDirectory is null ? Environment.GetEnvironmentVariable("HERDR_SOCKET_PATH")
@@ -102,7 +107,13 @@ public sealed class HerdrClient
         }
     }
 
-    private static bool Answers(string path)
+    /// <summary>The Herdr app while it runs and no multiplexer server does; null otherwise.</summary>
+    public HerdrApp? App => this.SocketPath is null && this.app is { } app && app.Answers() ? app : null;
+
+    /// <summary>True when the agents run in the Herdr app.</summary>
+    public bool IsApp => this.App is not null;
+
+    internal static bool Answers(string path)
     {
         if (!File.Exists(path))
         {
@@ -151,12 +162,13 @@ public sealed class HerdrClient
         return reply?["result"];
     }
 
-    internal static string Exchange(string path, string request)
+    internal static string Exchange(string path, string request, TimeSpan? timeout = null)
     {
+        var wait = (int)(timeout ?? Timeout).TotalMilliseconds;
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified)
         {
-            SendTimeout = (int)Timeout.TotalMilliseconds,
-            ReceiveTimeout = (int)Timeout.TotalMilliseconds,
+            SendTimeout = wait,
+            ReceiveTimeout = wait,
         };
         socket.Connect(new UnixDomainSocketEndPoint(path));
         socket.Send(Encoding.UTF8.GetBytes(request + "\n"));
@@ -187,6 +199,11 @@ public sealed class HerdrClient
     {
         try
         {
+            if (this.App is { } app)
+            {
+                return app.Snapshot();
+            }
+
             return HerdrSnapshot.Parse(this.Request("session.snapshot")?["snapshot"]);
         }
         catch (HerdrException)
@@ -195,28 +212,39 @@ public sealed class HerdrClient
         }
     }
 
-    public void FocusPane(string paneId) => this.Request("pane.focus", new JsonObject { ["pane_id"] = paneId });
+    public void FocusPane(string paneId) => this.On(app => app.FocusPane(paneId), () => this.Request("pane.focus", new JsonObject { ["pane_id"] = paneId }));
 
-    public void FocusTab(string tabId) => this.Request("tab.focus", new JsonObject { ["tab_id"] = tabId });
+    public void FocusTab(string tabId) => this.On(app => app.FocusTab(tabId), () => this.Request("tab.focus", new JsonObject { ["tab_id"] = tabId }));
 
-    public void FocusWorkspace(string workspaceId) => this.Request("workspace.focus", new JsonObject { ["workspace_id"] = workspaceId });
+    public void FocusWorkspace(string workspaceId) =>
+        this.On(app => app.FocusWorkspace(workspaceId), () => this.Request("workspace.focus", new JsonObject { ["workspace_id"] = workspaceId }));
 
     /// <summary>Moves focus to the neighboring pane: left, right, up, or down.</summary>
-    public void FocusDirection(string direction) => this.Request("pane.focus_direction", new JsonObject { ["direction"] = direction });
+    public void FocusDirection(string direction) =>
+        this.On(app => app.FocusDirection(direction), () => this.Request("pane.focus_direction", new JsonObject { ["direction"] = direction }));
 
-    public void ToggleZoom(string? paneId) => this.Request("pane.zoom", new JsonObject { ["pane_id"] = paneId, ["mode"] = "toggle" });
+    public void ToggleZoom(string? paneId) =>
+        this.On(app => app.ToggleZoom(paneId), () => this.Request("pane.zoom", new JsonObject { ["pane_id"] = paneId, ["mode"] = "toggle" }));
 
     /// <summary>Presses keys by herdr's names, such as <c>esc</c>, <c>enter</c>, <c>ctrl+c</c>, or <c>shift+tab</c>.</summary>
-    public void SendKeys(string paneId, params string[] keys) =>
-        this.Request("pane.send_keys", new JsonObject { ["pane_id"] = paneId, ["keys"] = new JsonArray(keys.Select(k => (JsonNode)k).ToArray()) });
+    public void SendKeys(string paneId, params string[] keys) => this.On(
+        app => app.SendKeys(paneId, keys),
+        () => this.Request("pane.send_keys", new JsonObject { ["pane_id"] = paneId, ["keys"] = new JsonArray(keys.Select(k => (JsonNode)k).ToArray()) }));
 
     /// <summary>The pane's visible screen as plain text, for reading the menu an agent is waiting on.</summary>
-    public string? ReadScreen(string paneId) =>
-        this.Request("pane.read", new JsonObject { ["pane_id"] = paneId, ["source"] = "visible" })?["read"]?["text"]?.GetValue<string>();
+    public string? ReadScreen(string paneId) => this.App is { } app
+        ? app.ReadScreen(paneId)
+        : this.Request("pane.read", new JsonObject { ["pane_id"] = paneId, ["source"] = "visible" })?["read"]?["text"]?.GetValue<string>();
 
     /// <summary>Types text, then presses Return when <paramref name="submit"/> is set, as one ordered write.</summary>
     public void SendText(string paneId, string text, bool submit)
     {
+        if (this.App is { } app)
+        {
+            app.SendText(paneId, text, submit);
+            return;
+        }
+
         var parameters = new JsonObject { ["pane_id"] = paneId, ["text"] = text };
         if (submit)
         {
@@ -230,11 +258,17 @@ public sealed class HerdrClient
     /// Submits a prompt to the agent in a pane, pasted the way the agent expects so a long or multi-line prompt arrives whole.
     /// herdr refuses with <c>agent_blocked</c> while the agent waits on an approval.
     /// </summary>
-    public void Prompt(string paneId, string text) => this.Request("agent.prompt", new JsonObject { ["target"] = paneId, ["text"] = text });
+    public void Prompt(string paneId, string text) =>
+        this.On(app => app.Prompt(paneId, text), () => this.Request("agent.prompt", new JsonObject { ["target"] = paneId, ["text"] = text }));
 
     /// <summary>Splits a pane (the focused one when null) to the right or down, and returns the new pane's ID.</summary>
     public string? Split(string? paneId, string direction, string? cwd, bool focus)
     {
+        if (this.App is { } app)
+        {
+            return app.Split(paneId, direction, cwd);
+        }
+
         var parameters = new JsonObject { ["direction"] = direction, ["focus"] = focus, ["cwd"] = cwd };
         if (paneId is not null)
         {
@@ -245,10 +279,10 @@ public sealed class HerdrClient
     }
 
     public void NewTab(string? workspaceId, string? cwd) =>
-        this.Request("tab.create", new JsonObject { ["workspace_id"] = workspaceId, ["cwd"] = cwd, ["focus"] = true });
+        this.On(app => app.NewTab(workspaceId, cwd), () => this.Request("tab.create", new JsonObject { ["workspace_id"] = workspaceId, ["cwd"] = cwd, ["focus"] = true }));
 
     /// <summary>Opens a focused workspace in <paramref name="cwd"/> and returns its first pane's ID.</summary>
-    public string? NewWorkspace(string? cwd) =>
+    public string? NewWorkspace(string? cwd) => this.App is { } app ? app.NewWorkspace(cwd) :
         this.Request("workspace.create", new JsonObject { ["cwd"] = cwd, ["focus"] = true })?["root_pane"]?["pane_id"]?.GetValue<string>();
 
     /// <summary>
@@ -257,6 +291,12 @@ public sealed class HerdrClient
     /// </summary>
     public void StartAgent(string name, string kind, string paneId)
     {
+        if (this.App is { } app)
+        {
+            app.StartAgent(kind, paneId);
+            return;
+        }
+
         try
         {
             this.Request("agent.start", new JsonObject { ["name"] = name, ["kind"] = kind, ["pane_id"] = paneId });
@@ -267,16 +307,29 @@ public sealed class HerdrClient
     }
 
     /// <summary>Every agent kind this herdr server can detect and start, from its detection manifests.</summary>
-    public IReadOnlyList<string> AgentKinds() =>
+    /// <remarks>The Herdr app has no manifests; it offers the agents the keypad knows.</remarks>
+    public IReadOnlyList<string> AgentKinds() => this.IsApp ? ["claude", "codex"] :
         (this.Request("server.agent_manifests")?["manifests"] as JsonArray ?? [])
             .Select(m => m?["agent"]?.GetValue<string>())
             .OfType<string>()
             .ToList();
 
-    public IReadOnlyList<HerdrWorktree> Worktrees(string workspaceId) =>
+    public IReadOnlyList<HerdrWorktree> Worktrees(string workspaceId) => this.App is { } app ? app.Worktrees(workspaceId) :
         HerdrSnapshot.ParseWorktrees(this.Request("worktree.list", new JsonObject { ["workspace_id"] = workspaceId }));
 
     /// <summary>Opens a worktree as a workspace, or focuses the workspace it is already open in.</summary>
     public void OpenWorktree(string path, string workspaceId) =>
-        this.Request("worktree.open", new JsonObject { ["path"] = path, ["workspace_id"] = workspaceId, ["focus"] = true });
+        this.On(app => app.OpenWorktree(path), () => this.Request("worktree.open", new JsonObject { ["path"] = path, ["workspace_id"] = workspaceId, ["focus"] = true }));
+
+    private void On(Action<HerdrApp> onApp, Action onServer)
+    {
+        if (this.App is { } app)
+        {
+            onApp(app);
+        }
+        else
+        {
+            onServer();
+        }
+    }
 }

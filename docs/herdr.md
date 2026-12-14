@@ -1,6 +1,6 @@
 # Herdr plugin developer notes
 
-"Birchpad Herdr" is a universal plugin for [herdr](https://herdr.dev), the terminal multiplexer for coding agents.
+"Birchpad Herdr" is a universal plugin for [herdr](https://herdr.dev), the terminal multiplexer for coding agents, and for the standalone Herdr app.
 herdr runs inside a terminal app, so it has no app profile of its own; its Herdr key sits in key 5 of the iTerm home page and can be placed on any profile.
 The design took ideas from [herdr-logi-plugin](https://github.com/niklasberglund/herdr-logi-plugin), which binds 27 fixed slots; this plugin binds none.
 
@@ -11,6 +11,33 @@ It never runs the `herdr` CLI.
 The socket is the `socket` plugin setting, then `HERDR_SOCKET_PATH`, then `~/.config/herdr/herdr.sock`, then the most recently started named session under `~/.config/herdr/sessions/`.
 `HerdrWatcher` polls `session.snapshot` every second while herdr answers and every five seconds while it does not, and redraws keys only when the snapshot's fingerprint changes.
 Focusing a pane also brings forward the terminal app running the newest herdr client, found by walking up the process tree from it (`HerdrTerminal`).
+
+## The standalone Herdr app
+
+The Herdr app (`/Applications/Herdr.app`) does not run the multiplexer's server.
+Its terminals run in herdr-core (`hc`), and the window arranges them in spaces and tabs.
+When no multiplexer socket answers, `HerdrClient` hands every call to `HerdrApp`, so both plugins and Agent Hub work unchanged.
+
+| Socket | Default path | Used for |
+| --- | --- | --- |
+| herdr-core | `~/.local/state/herdr-core/default/default.sock` (`HC_SOCKET`, `HC_SESSION`) | Listing terminals and their agent status, reading screens, keys, and sends; JSON-RPC 2.0, one line each way |
+| Window | `~/.config/herdr-app/herdr-app.sock` (`HERDR_APP_HOME`) | Spaces and tabs (`{"ls":{}}`), focus (`{"status":{}}`), and commands (`{"do":"pane.focus","args":{...}}`) |
+
+A pane's ID in the app is its hc terminal address, such as `t7`, which both sockets accept.
+Spaces map to workspaces and tabs to tabs.
+A terminal is an agent while it reports status to hc, or while `claude` or `codex` runs in it; the window's status is preferred because it turns a seen `done` into `idle`.
+With the window closed, agents are still listed from hc's `herdr.space` and `herdr.tab` labels, but focus and layout keys fail until the app opens.
+
+Differences from the multiplexer:
+
+- hc's terminals report no agent session ID, so Agent Hub matches a hook session to its terminal by agent and folder.
+  Two Claude sessions in the same folder can swap tiles.
+- hc types only with Return, so text sent without Return is pressed key by key.
+  hc presses lowercase and shifted letters, digits, space, and ``/-.,'=;[]`\`` only; a slash command with `submit: false` and any other character fails and is logged.
+- hc waits for about three seconds of quiet before it types, so keys reach a busy agent late.
+- The app has no agent manifests, so the New page offers `claude` and `codex` when they are on your PATH, started by typing the command into a new split.
+- Worktrees come from `git worktree list` in the folder of the space's terminals; opening one shows the space working in it, or opens a new space there.
+- The "socket" plugin setting always means a multiplexer server, never the app.
 
 ## Keys
 
@@ -57,3 +84,4 @@ dotnet build src/BirchpadHerdrPlugin
 
 The plugin log is `~/Library/Application Support/Logi/LogiPluginService/Logs/plugin_logs/BirchpadHerdr.log`.
 For experiments, start an isolated server with `herdr --session <name> server`; the client finds it when the default session is stopped.
+Against the app, start throwaway terminals with `hc run --bg --no-notify --name <name> cat`, which no space shows, and remove them with `hc kill` and `hc rm`.

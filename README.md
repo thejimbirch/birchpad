@@ -23,7 +23,7 @@ Developer notes are in `docs/agent-hub.md`, `docs/app-plugins.md`, `docs/iterm.m
 - .NET 10 SDK (`brew install dotnet`) and LogiPluginTool (`dotnet tool install --global LogiPluginTool`).
 - The `claude` and `codex` CLIs for cloud lists, thread names, and usage.
 - iTerm shell integration, or Ghostty 1.3 or later (its shell integration is on by default), so keys can find a CLI session's tab by folder.
-- herdr 0.9 or later for the Herdr plugin.
+- herdr 0.9 or later, or the standalone Herdr app, for the Herdr plugin.
 
 ## Build and run from source
 

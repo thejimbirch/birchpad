@@ -54,6 +54,9 @@ Check a deploy in `~/Library/Application Support/Logi/LogiPluginService/Logs/plu
 - Codex hooks must be re-trusted in `codex` `/hooks` whenever their command changes.
 - Read only IDs, titles, paths, and token counts from Claude and Codex local files; never print message content.
 - The Herdr plugin talks to herdr's socket, never its CLI; test against `herdr --session <name> server`, never the default session.
+- The standalone Herdr app runs on herdr-core (`hc`), a different API; `HerdrClient` falls back to `HerdrApp` when no multiplexer socket answers (`docs/herdr.md`).
+  Test against throwaway `hc run --bg --no-notify` terminals, never the user's spaces.
+- Homebrew's dotnet may be newer than .NET 10; run tests with `DOTNET_ROLL_FORWARD=Major` when the 10 runtime is missing.
 
 ## Conventions
 

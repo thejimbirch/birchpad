@@ -3,8 +3,9 @@ using Birchpad.Core.Mac;
 namespace Birchpad.Core.Herdr;
 
 /// <summary>
-/// Finds the terminal app showing herdr, so focusing a pane also brings that window forward.
-/// herdr can run in any terminal, so the app is found from the process tree, not named in code.
+/// Finds the app showing herdr, so focusing a pane also brings that window forward.
+/// The multiplexer can run in any terminal, so that app is found from the process tree, not named in code;
+/// with no multiplexer client running, it is the standalone Herdr app.
 /// </summary>
 public static class HerdrTerminal
 {
@@ -12,7 +13,7 @@ public static class HerdrTerminal
     private static string? cached;
     private static DateTimeOffset cachedAt;
 
-    /// <summary>The <c>.app</c> path of the terminal running the newest herdr client, or null when none is found.</summary>
+    /// <summary>The <c>.app</c> path of the terminal running the newest herdr client, else of the Herdr app, or null when neither runs.</summary>
     public static string? HostApp()
     {
         lock (Gate)
@@ -69,6 +70,13 @@ public static class HerdrTerminal
             }
         }
 
-        return null;
+        return parents.Values
+            .Select(p => p.Command)
+            .FirstOrDefault(c => c.EndsWith(".app/Contents/MacOS/" + AppExecutable, StringComparison.Ordinal)) is { } app
+            ? app[..(app.IndexOf(".app/Contents/MacOS/", StringComparison.Ordinal) + 4)]
+            : null;
     }
+
+    // The standalone app's executable; its terminals run in herdr-core, which has no window of its own.
+    private const string AppExecutable = "Herdr";
 }
